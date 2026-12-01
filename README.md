@@ -1,28 +1,17 @@
 # comark-loops
 
-Framework-agnostic `::for` loops for [Comark](https://comark.dev), without Knap or a fork of the Comark renderer. The package contains only a parser plugin and standalone AST transformer, with no framework components or dependencies.
-
-**Status:** early preview (`0.1.2`). Requires Comark `>=0.7.0 <0.10.0`; tested with `0.7.0`, `0.8.1` and `0.9.2`. This package is **not** the cancelled upstream [PR #415](https://github.com/comarkdown/comark/pull/415): it offers a deliberately different, parse-time AST expansion strategy to avoid depending on private renderer hooks.
-
-## Syntax
+Repeat Markdown and components with `::for` in [Comark](https://comark.dev).
 
 ```md
-::for{:each="data.characters" item="character" index="i" key="id"}
-:::if{:value="props.character.visible"}
-### {{ props.character.name }}
-Health: {{ props.character.health }} (index {{ props.i }})
-:::
+::for{:each="data.people" item="person"}
+## {{ props.person.name }}
+
 #empty
-No characters available.
+No people yet.
 ::
 ```
 
-- `:each` is a path rooted at `data`, `frontmatter`, `meta`, or `props`, a JSON array string, or a literal array.
-- `item` defaults to `"item"`; `index` is an optional zero-based alias.
-- `key` is an optional item property path; unique string/number values are validated.
-- `#empty` renders when the collection is empty or absent. A `#default` slot, if present, replaces the loop body. Slots may be named with `name`, `#name` or `v-slot:name`.
-- Nested `::for`, `::if` (when separately registered in the chosen renderer), component attribute bindings (`:value="props.item.foo"`), and inline `{{ props.item.foo }}` work. Import and register Comark's `binding()` plugin and matching `Binding` renderer for inline interpolation.
-- Supports regular Markdown and components in loop bodies.
+Loops are expanded into ordinary Comark nodes while the document is parsed, so any Comark renderer (Vue, React, HTML, and others) can display the result. There is no loop component to register and no framework dependency.
 
 ## Install
 
@@ -30,87 +19,183 @@ No characters available.
 bun add comark-loops
 ```
 
-Use a Comark `0.7`, `0.8` or `0.9` release and the matching renderer for your application. The HTML example additionally needs the matching `@comark/html`.
+Requires Comark `0.7`, `0.8` or `0.9` as a peer dependency.
 
-### Any renderer / framework
+## Usage
 
-Register `loops({ data })` alongside Comark's parser plugins, then pass the expanded document to your renderer's document API. The transformer emits ordinary Comark AST nodes, so loop expansion does not depend on a UI framework or browser. Register the renderer's own `Binding` and `If` handlers when using interpolation or conditionals.
-
-You can also transform an existing document without importing Comark or a framework at runtime:
-
-```ts
-import { expandLoops } from 'comark-loops/core'
-
-const expanded = expandLoops(parsedDocument, { data })
-// Pass expanded to your renderer's document API.
-```
-
-Data changes require running expansion again against the original, unexpanded document. Call the same plugin or transformer from your application's update lifecycle.
-
-### Parser + HTML renderer
+Add `loops()` to your parser plugins, along with Comark's `binding()` plugin for `{{ }}` expressions:
 
 ```ts
 import { parseMarkdown } from 'comark'
 import binding from 'comark/plugins/binding'
-import security from 'comark/plugins/security'
-import { renderHtml } from '@comark/html'
-import { Binding, If } from '@comark/html/plugins/binding'
 import { loops } from 'comark-loops'
 
 const data = {
-  characters: [{ id: '1', name: 'Ada', health: 80, visible: true }],
+  people: [{ name: 'Ada' }, { name: 'Grace' }],
 }
-const source = `::for{:each="data.characters" item="character" key="id"}
-## {{ props.character.name }}
-::`
 
 const document = await parseMarkdown(source, {
-  plugins: [binding(), loops({ data }), security()],
+  plugins: [binding(), loops({ data })],
 })
+```
+
+Pass `document` to your renderer, register its `Binding` component, and give it the same `data`. For example, with the HTML renderer:
+
+```ts
+import { renderHtml } from '@comark/html'
+import { Binding } from '@comark/html/plugins/binding'
+
 const html = await renderHtml(source, {
-  plugins: [binding(), loops({ data }), security()],
-  components: { Binding, If },
+  plugins: [binding(), loops({ data })],
+  components: { Binding },
   data,
 })
 ```
 
-`loops()` modifies the **parsed AST only**. It does not rewrite your saved Markdown. When using `renderHtml`, pass the original Markdown string and register the same plugins. The separate `parseMarkdown` example demonstrates AST inspection and transformations; `renderHtml` expects a string rather than a pre-parsed document.
+`renderHtml()` takes the Markdown string and parses it itself, so register the same plugins there.
 
-## API and limits
+### Without the plugin
+
+`expandLoops()` expands an already parsed document. It returns a new document and leaves the input untouched, so you can keep the unexpanded document and expand it again whenever data changes:
+
+```ts
+import { expandLoops } from 'comark-loops/core'
+
+const template = await parseMarkdown(source, { plugins: [binding()] })
+
+let document = expandLoops(template, { data })
+
+data.people.push({ name: 'Lin' })
+document = expandLoops(template, { data })
+```
+
+`comark-loops/core` does not import Comark at runtime.
+
+## Writing loops
+
+| Attribute | Default | Description |
+| --- | --- | --- |
+| `:each` | | The collection: a path such as `data.people`, or a JSON array such as `'["a", "b"]'`. |
+| `item` | `item` | Name for the current item. |
+| `index` | | Optional name for the zero-based index. |
+| `key` | | Optional item property path whose values must be present and unique. |
+
+```md
+::for{:each="data.people" item="person" index="i"}
+- {{ props.i }}: {{ props.person.name }}
+::
+```
+
+Inside the loop, the item and index are available as `props.<name>`. They also work in component attributes, keeping their types:
+
+```md
+::for{:each="data.people" item="person"}
+:::person-card{:person="props.person" :active="props.person.active"}
+:::
+::
+```
+
+### Collections
+
+A collection path starts with one of:
+
+| Root | Reads from |
+| --- | --- |
+| `data` | The `data` option. |
+| `frontmatter` | The document's frontmatter. |
+| `meta` | The document's metadata. |
+| `props` | Loop items, the enclosing component's props, or the `props` option. See [Component props](#component-props). |
+
+Paths are split on dots. Segments can be array indexes, encoded names or any other text without whitespace, for example `data.groups.0.members`, `data.Customer%20List` or `props.row.col-1`. Expressions, function calls and bracket notation are not supported; compute derived collections in your application.
+
+An empty array, `null` or missing collection renders the `#empty` slot, or nothing if there is none. Any other non-array value throws.
+
+### Slots
+
+| Slot | Renders |
+| --- | --- |
+| `#empty` | When the collection is empty or missing. |
+| `#default` | As the loop body. Optional: content outside named slots is the body otherwise. |
+
+Slots can also be written as `<template name="empty">` or `<template v-slot:empty>`. Raw HTML `<template>` tags are treated as content, not slots.
+
+### Nested loops
+
+Add a colon for each level of nesting. Outer items stay available, and reusing a name shadows it in the inner loop:
+
+```md
+::for{:each="data.teams" item="team"}
+## {{ props.team.name }}
+
+:::for{:each="props.team.members" item="member"}
+- {{ props.member.name }} ({{ props.team.name }})
+
+#empty
+No members.
+:::
+::
+```
+
+### Key validation
+
+`key` is optional data validation. With `key="id"`, expansion throws `Duplicate ::for key: <value>` if two items share an `id`, and `Missing or invalid ::for key: id` if an item has no string or number `id`. Nested paths such as `key="profile.id"` work too. Keys don't change the output or preserve component state between renders.
+
+## Component props
+
+A loop inside a component can iterate over that component's props:
+
+```md
+::team-card{:members="data.people"}
+:::for{:each="props.members" item="person"}
+- {{ props.person.name }}
+:::
+::
+```
+
+`props.<name>` refers to the same value Comark's renderer would give `{{ props.<name> }}` at that position:
+
+- The props come from the nearest enclosing element that has attributes (other than Comark's internal `$`).
+- Named slot templates (`#footer`, `v-slot:footer`) use their parent component's props.
+- `:` attributes are read as JSON, or otherwise as a path resolved against the props above that element. `className` is available as `class`.
+- Outside any component, `props` is the `props` option.
+
+The order in which `:each="props.<name>"` is looked up:
+
+1. A loop item or index with that name.
+2. The `props` option.
+3. The enclosing component's props.
+
+With a custom `aliasRoot`, loop items are no longer under `props`, and the enclosing component's props come before the `props` option, exactly as in the renderer.
+
+Comark's HTML renderer handles two cases differently from its component renderers: it doesn't read `:` attributes as JSON for props, and named slot templates get their own props. Path attributes such as `:members="data.people"` outside named slots work the same everywhere.
+
+## Options
 
 ```ts
 loops({
-  data: { rows: [...] },
-  props: { title: 'Roster' }, // optional document-level props
-  aliasRoot: 'props',         // where loop aliases live (see below)
-  maxIterations: 1000,        // total, not per loop
-  maxDepth: 12,               // nested loops
-  maxNodes: 20000,            // expanded AST nodes, including raw HTML descendants
+  data: { people: [] },
+  props: { title: 'Roster' },
+  aliasRoot: 'props',
+  maxIterations: 1000,
+  maxDepth: 12,
+  maxNodes: 20000,
 })
 ```
 
 | Option | Default | Description |
 | --- | --- | --- |
 | `data` | `{}` | Data for collections. Pass the same object to the renderer. |
-| `props` | `{}` | Document-level props for collections. |
-| `aliasRoot` | `'props'` | Root under which `item` and `index` aliases are bound. |
-| `maxIterations` | `1000` | Total iterations across all loops in the document. |
-| `maxDepth` | `12` | Maximum nested `::for` depth. |
-| `maxNodes` | `20000` | Maximum output AST nodes. |
+| `props` | `{}` | Props available outside any component. |
+| `aliasRoot` | `'props'` | Where loop items and indexes are available. See below. |
+| `maxIterations` | `1000` | Total iterations across all loops in a document. |
+| `maxDepth` | `12` | Maximum number of nested loops. |
+| `maxNodes` | `20000` | Maximum number of output nodes, including text and raw HTML. |
 
-You may call `expandLoops(parsedDocument, options)` directly (`expandDocument` is the same function). The transformer returns a new document, without changing the original. Data is resolved by own-property dot paths; it does not execute JavaScript expressions or getters. Duplicate or invalid keys, excessive expansion, and invalid non-array collections throw. Limits must be positive safe integers. Unsafe URL schemes in loop-bound attributes are suppressed.
+`expandLoops()` takes the same options.
 
-The URL guard is not a complete HTML sanitizer. For untrusted content, use Comark's `security()` plugin after `loops()` so it checks expanded attributes and any configured tag or URL restrictions. The standalone transformer does not enable that plugin automatically.
+### `aliasRoot`
 
-## Scoping
-
-Expansion rewrites only bindings that refer to **loop aliases**. Every other binding (`data.*`, `frontmatter.*`, `meta.*`, component props) is left in place for the renderer, which already resolves it at render time. Collections are the exception: `:each` must be resolved during expansion, so the plugin reads it itself, following the same rules as the renderer.
-
-### Where aliases live: `aliasRoot`
-
-By default (`aliasRoot: 'props'`), aliases are read as `props.<alias>`, matching Comark's proposed native `::for`. Inside a loop, an alias shadows any prop with the same name, and `props.<name>` that is not an alias is left to the renderer.
-
-Set `aliasRoot` to any other identifier to give aliases their own namespace:
+By default, loop items share the `props` namespace with component props, and an item hides a prop with the same name. To keep them apart, choose another name:
 
 ```ts
 loops({ data, aliasRoot: 'loop' })
@@ -127,93 +212,54 @@ loops({ data, aliasRoot: 'loop' })
 ::
 ```
 
-With a dedicated root:
+With a custom root:
 
-- `loop.<alias>...` is always resolved during expansion. A missing or out-of-scope alias resolves to `undefined` rather than reaching the renderer, which has no such namespace.
-- `props.*` is never shadowed by aliases. It means component props (or supplied `props` at document level), exactly as in the renderer.
-- `data`, `frontmatter` and `meta` cannot be used as alias roots.
+- Items and indexes are available only as `loop.<name>`. A name that isn't defined resolves to `undefined`.
+- `props.*` always means component props.
+- The root must be an identifier other than `data`, `frontmatter` or `meta`.
 
-### Collections from enclosing component props
+### Limits
 
-`:each="props.<name>"` reads a prop of the enclosing component, the same value the renderer would give `{{ props.<name> }}` at that position:
+Limits must be positive integers; `0` does not disable them. Exceeding a limit throws instead of truncating the output. Each expansion starts with a fresh budget.
 
-```md
-::team-card{:members="data.people"}
-:::for{:each="props.members" item="person"}
-- {{ props.person.name }}
-:::
-::
+## Security
+
+- Only own data properties are read. Getters are never run, prototypes are never followed, and `__proto__`, `prototype` and `constructor` are not accessible.
+- Item and index names must match `[A-Za-z_$][A-Za-z0-9_$]*` and must differ.
+- Loop values bound to URL attributes (`href`, `src`, `action` and similar) are dropped unless they use `http`, `https`, `mailto` or `tel`, or no scheme at all. `innerHTML`, `textContent` and `dangerouslySetInnerHTML` attributes are removed.
+- This is not a full sanitizer. For untrusted content, add Comark's `security()` plugin after `loops()`:
+
+```ts
+import security from 'comark/plugins/security'
+
+const plugins = [binding(), loops({ data }), security()]
 ```
 
-The rule mirrors Comark's component renderers (verified against `@comark/vue` 0.7.0, 0.8.1 and 0.9.2):
+Plugins that provide collections or metadata should run before `loops()`; plugins that inspect the expanded output should run after it.
 
-1. The `props` scope is the nearest ancestor element with any own attribute other than `$`. An ancestor `::for` is not an element: after expansion its children belong to its parent.
-2. A `<template>` used as a named slot (a `name` or `v-slot:` attribute) does not start a scope; its children see the parent's scope.
-3. The scope's values are that element's resolved attributes: `:` attributes are JSON-parsed, falling back to a path read against the scope above it; plain attributes are used as written; `className` is exposed as `class`.
-4. Outside any such element, `props` is the `props` option.
+## How it works
 
-Only the requested key is resolved, on demand, and cached per scope, so documents that do not use this pay nothing for it.
+`loops()` runs in Comark's `post` parser hook. It repeats each loop body for every item, fills in bindings that refer to loop items, and replaces the `::for` node with the result. Every other binding, such as `{{ data.title }}`, is left for the renderer to resolve as usual. Your Markdown source is never changed.
 
-Precedence for `:each="props.<name>"` depends on `aliasRoot`:
+Things to keep in mind:
 
-| `aliasRoot` | Lookup order |
-| --- | --- |
-| `'props'` (default) | Loop alias, then the `props` option, then the enclosing scope. Keeps 0.1.1's results where the `props` option defines the name. |
-| anything else | The enclosing scope, then (outside any component) the `props` option. Identical to the renderer. |
+- Expansion happens once per parse. When loop data changes, parse again or call `expandLoops()` on the unexpanded document.
+- Keep `loops()` out of editor pipelines that turn the AST back into Markdown, or the `::for` directives will be lost.
+- The contents of raw HTML and comments are copied as written; loops inside them are not expanded.
+- Editor completions and syntax highlighting for `::for` need separate registration.
 
-Comark's HTML renderer differs from its component renderers in two ways: it does not JSON-parse `:` attributes when building the props scope, and a named `<template>` starts its own scope. Path attributes outside named slots (`:members="data.people"`) behave the same in every renderer.
+## TypeScript
 
-### Path segments
-
-Paths split on `.` like Comark's own `get()`. Segments may be anything without whitespace or dots, so array indexes (`data.groups.0.members`), percent-encoded names (`data.Customer%20List`) and non-identifier column IDs (`loop.row.col-1`) all work. The same applies to `key` paths. Whitespace, empty segments and `__proto__`, `prototype` and `constructor` are rejected, and only own data properties are read: unlike Comark's `in` check, prototypes and getters are never consulted.
-
-### Raw HTML and comments
-
-Authored raw HTML and comments are preserved literally and their contents are never expanded. A raw HTML `<template>` is content, not a `#default` or `#empty` slot. Preserved subtrees are copied, so the output never shares nodes with the input.
-
-## Compatibility
-
-0.1.2 is a drop-in update for 0.1.1: with default options, documents expand exactly as they did in 0.1.1, including error messages (pinned against the published 0.1.1 build in `tests/compat.test.mjs`). The only default-option outputs that change are cases 0.1.1 could not handle:
-
-| Behavior | 0.1.0 | 0.1.1 | 0.1.2 default | 0.1.2 `aliasRoot: 'loop'` |
-| --- | --- | --- | --- | --- |
-| Alias syntax | `loop.<alias>` | `props.<alias>` | `props.<alias>` | `loop.<alias>` |
-| `props.<alias>` when a prop has the same name | prop | alias | alias | prop |
-| `:each="props.x"` inside a component | nearest component | `props` option only | `props` option, else nearest component | nearest component |
-| Missing alias in an attribute | `undefined` | left for the renderer | left for the renderer | `undefined` |
-| Segments like `0`, `col-1`, `A%20B` | yes | invalid | yes | yes |
-| Non-alias `:attr="props.x"` with `props` option | filled in at document level | left for the renderer | left for the renderer | left for the renderer |
-| Raw HTML `<template>` as `#empty` | ignored | treated as slot | ignored | ignored |
-| Raw HTML and comment descendants | shared with input | shared with input | copied | copied |
-
-Code written for 0.1.0's `loop.*` syntax works with `aliasRoot: 'loop'`. Two 0.1.0 behaviors are intentionally not restored: supplied `props` are not written into non-alias attributes (pass the same values to your renderer instead), and getters on reactive proxies are not read (pass plain data or unwrapped values).
-
-## Rendering behavior
-
-This plugin expands loops in Comark's public `post()` parser hook. It preserves source Markdown and produces ordinary AST nodes that your chosen renderer can consume, including on the server.
-
-- Data changes require reparsing the original source or expanding the original document again.
-- `key` validates item identity and uniqueness; it does not supply framework reconciliation keys or guarantee child component state across updates.
-- Keep `loops()` out of editor parsing pipelines that serialize the expanded AST back to source Markdown.
-- Parsing costs scale with expanded output; use the built-in limits for user-generated pages.
-- Source highlighting and editor completions need separate `::for` registration.
-
-## Known upstream TypeScript limitation
-
-Some Comark releases' declarations reference `markdown-it` types that are not included in their published dependencies. Importing `comark-loops` can therefore fail declaration checking with `TS2307` when `skipLibCheck` is disabled. This also occurs when importing Comark directly; runtime parsing and rendering are unaffected.
-
-Consumers can install `@types/markdown-it` as a development dependency or enable `skipLibCheck`. The standalone `comark-loops/core` entry point does not import Comark types and passes declaration checking without either workaround.
+Some Comark releases reference `markdown-it` types without depending on them, which can cause `TS2307` errors when `skipLibCheck` is off. Install `@types/markdown-it` as a dev dependency or enable `skipLibCheck`. The `comark-loops/core` entry doesn't import Comark types and is unaffected.
 
 ## Development
 
 ```sh
 bun install
-bun run check
-bun run bench
+bun run check   # typecheck, build and tests
+bun run bench   # expansion benchmarks
 ```
-
-`bun run bench` compares expansion speed with the published 0.1.0 and 0.1.1 builds. All source uses TypeScript and Comark's public plugin API. CI runs type-checking, build, unit, compatibility and Comark renderer tests.
 
 ## License
 
-MIT. Inspired by [Comark PR #415](https://github.com/comarkdown/comark/pull/415) and its documented behavior, but implemented independently.
+[MIT](./LICENSE)
