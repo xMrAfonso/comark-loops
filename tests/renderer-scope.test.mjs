@@ -52,6 +52,27 @@ body
 - {{ ALIAS.p.name }}
 :::
 ::`,
+  'whole scope forwarded': `::card{:members='["Ada","Lin"]'}
+:::card{:outer="props"}
+{{ props.outer.members.0 }}|{{ props.outer.members.1 }}
+
+::::for{:each="props.outer.members"}
+- {{ ALIAS.item }}
+::::
+:::
+::`,
+  'whole scope forwarded past a sibling with a template attribute': `::card{:members='["Ada","Lin"]'}
+:::card{template="hello"}
+:::
+
+:::card{:outer="props"}
+{{ props.outer.members.0 }}|{{ props.outer.members.1 }}
+
+::::for{:each="props.outer.members"}
+- {{ ALIAS.item }}
+::::
+:::
+::`,
   'forwarded through nested components': `::card{:team='{"members":["Ada","Lin"]}'}
 :::card{:members="props.team.members"}
 {{ props.members.0 }}|{{ props.members.1 }}

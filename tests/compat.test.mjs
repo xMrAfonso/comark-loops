@@ -102,3 +102,20 @@ test('matches 0.1.1: raw HTML descendants count toward maxNodes', () => {
   assert.throws(() => expandLoops(input, { maxNodes: 3 }), /maxNodes/)
   assert.deepEqual(expandLoops(input, { maxNodes: 4 }), expand011(input, { maxNodes: 4 }))
 })
+
+// The only default-option differences from 0.1.1: inputs 0.1.1 rejected or left empty.
+test('differs from 0.1.1 only where 0.1.1 had no result: component props without a props option', () => {
+  const input = doc(['card', { ':members': '[1]' }, loop('props.members', ['x'])])
+  assert.deepEqual(expand011(input).nodes[0].slice(2), [])
+  assert.deepEqual(expandLoops(input).nodes[0].slice(2), ['x'])
+})
+test('differs from 0.1.1 only where 0.1.1 had no result: non-identifier path segments', () => {
+  const input = doc(loop('data.groups.0.items', [binding('props.item')]))
+  assert.throws(() => expand011(input, { data }), /Invalid ::for each path: data.groups.0.items/)
+  assert.deepEqual(expandLoops(input, { data }).nodes.map(n => n[1].value), ['i1', 'i2'])
+})
+test('differs from 0.1.1 only where 0.1.1 had no result: raw HTML template is not a slot', () => {
+  const input = doc(loop('data.empty', [['template', { $: { html: 1 }, name: 'empty' }, 'raw']]))
+  assert.deepEqual(expand011(input, { data }).nodes, ['raw'])
+  assert.deepEqual(expandLoops(input, { data }).nodes, [])
+})

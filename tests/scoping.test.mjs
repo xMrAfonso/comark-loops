@@ -166,3 +166,72 @@ test('expandDocument and the root entry are the same transform', () => {
   assert.equal(expandDocument, expandLoops)
   assert.equal(expandFromRoot, expandLoops)
 })
+
+test('forwarding chains as deep as the default limits allow do not overflow the stack', () => {
+  let tree = loop('props.members', ['found'])
+  for (let i = 0; i < 6000; i++) tree = ['div', { ':members': 'props.members' }, tree]
+  tree[1][':members'] = '[1]'
+  let node = get(doc(tree))[0]
+  while (node[0] === 'div') node = node[2]
+  assert.equal(node, 'found')
+})
+test('a whole forwarded props scope is read key by key', () => {
+  const tree = doc(['card', { ':members': '["Ada"]' },
+    ['inner', { ':outer': 'props' }, loop('props.outer.members', [value('loop.item')])]])
+  const inner = get(tree, LOOP)[0][2]
+  assert.deepEqual(values(inner.slice(2, 3)), ['Ada'])
+  assert.throws(() => get(doc(['card', { ':x': '1' }, ['inner', { ':outer': 'props' }, loop('props.outer', ['x'])]]), LOOP),
+    /must resolve to an array/)
+})
+test('class and className resolve in the renderer order', () => {
+  const tree = doc(['box', { className: 'init', ':class': '["class"]', ':className': '["name"]' }, loop('props.class', [value('loop.item')])])
+  assert.deepEqual(values(get(tree, LOOP)[0].slice(2)), ['class'])
+  const later = doc(['box', { ':class': '["class"]', ':className': '["name"]' }, loop('props.class', [value('loop.item')])])
+  assert.deepEqual(values(get(later, LOOP)[0].slice(2)), ['name'])
+  assert.deepEqual(get(doc(['box', { ':className': '["a"]' }, loop('props.className', ['x'])]), LOOP)[0].slice(2), [])
+})
+test('values the renderer filters out are skipped, keeping an earlier duplicate', () => {
+  const unsafe = doc(['card', { ':members': '[{"template":"layout-id"}]' }, loop('props.members', ['x'])])
+  assert.deepEqual(get(unsafe, LOOP)[0].slice(2), [])
+  const nested = doc(['card', { ':members': '[{"a":{"innerHTML":"x"}}]' }, loop('props.members', ['x'])])
+  assert.deepEqual(get(nested, LOOP)[0].slice(2), [])
+  const earlier = doc(['card', { members: 'plain', ':members': '[{"setup":1}]' }, loop('props.members', ['x'])])
+  assert.throws(() => get(earlier, LOOP), /must resolve to an array/, 'falls back to the earlier plain string')
+})
+test('forwarding a whole scope ignores unrelated siblings and outer loop items', () => {
+  const inner = ['inner', { ':outer': 'props' }, loop('props.outer.members', [value('loop.item')])]
+  const sibling = doc(['card', { ':members': '["Ada"]' }, ['other', { template: 'hello' }], inner])
+  assert.deepEqual(values(get(sibling, LOOP)[0][3].slice(2)), ['Ada'])
+  const outerItem = doc(loop('data.posts', [['card', { ':members': '["Ada"]' }, inner]], { item: 'post' }))
+  assert.deepEqual(values(get(outerItem, { ...LOOP, data: { posts: [{ template: 'blog' }] } })[0][2].slice(2)), ['Ada'])
+  // A forwarded scope that itself defines an unsafe prop is dropped, as in the renderer.
+  const unsafe = doc(['card', { ':members': '["Ada"]', template: 'x' }, inner])
+  assert.deepEqual(get(unsafe, LOOP)[0][2].slice(2), [])
+})
+test('deep chains with several candidates per prop do not overflow the stack', () => {
+  let n = loop('props.class', ['found'])
+  // Two candidates per level; `:class` comes later, so it wins in the renderer's order.
+  for (let i = 0; i < 6000; i++) n = ['div', { ':className': 'data.nope', ':class': 'props.class' }, n]
+  n[1] = { ':class': '[1]' }
+  let node = get(doc(n), LOOP)[0]
+  while (node[0] === 'div') node = node[2]
+  assert.equal(node, 'found')
+  let forwarded = loop('props.outer.members', ['found'])
+  for (let i = 0; i < 3000; i++) forwarded = ['div', { ':outer': 'props', ':members': 'props.outer.members' }, forwarded]
+  // Each level reads `members` from its grandparent, so the two outermost levels supply it.
+  forwarded[1] = { ':members': '[1]' }
+  forwarded[2][1] = { ':outer': 'props', ':members': '[1]' }
+  let leaf = get(doc(forwarded), LOOP)[0]
+  while (leaf[0] === 'div') leaf = leaf[2]
+  assert.equal(leaf, 'found')
+})
+test('the unsafe-value filter also applies to alias-rewritten attributes', () => {
+  const tree = doc(loop('data.groups', [['card', { ':members': 'loop.g' }, loop('props.members', ['x'])]], { item: 'g' }))
+  assert.deepEqual(get(tree, { ...LOOP, data: { groups: [[{ template: 'x', name: 'Ada' }]] } })[0].slice(2), [])
+})
+test('slot detection matches the renderer for empty v-slot and nested templates', () => {
+  const emptySlot = doc(['card', { ':members': '["Ada"]' }, ['template', { 'v-slot:': '' }, loop('props.members', ['x'])]])
+  assert.deepEqual(get(emptySlot, LOOP)[0][2].slice(2), [])
+  const nested = doc(['card', { ':members': '["Ada"]' }, ['template', { name: 'footer' }, ['template', { name: 'inner' }, loop('props.members', ['x'])]]])
+  assert.deepEqual(get(nested, LOOP)[0][2][2].slice(2), [])
+})

@@ -22,6 +22,7 @@ Nothing here.
   assert.match(html, /Alpha/)
   assert.match(html, /Beta/)
   const emptyTree = await parseMarkdown(markdown, { plugins: [binding(), loops({ data: { rows: [] } })] })
+  assert.match(JSON.stringify(emptyTree.nodes), /Nothing here/)
   const emptyHtml = await renderHtml(markdown, { plugins: [binding(), loops({ data: { rows: [] } })], components: { Binding }, data: { rows: [] } })
   assert.match(emptyHtml, /Nothing here/)
 })

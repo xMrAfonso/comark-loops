@@ -11,7 +11,7 @@ const binding = path => ['binding', { ':value': path }]
 
 // Each scenario builds its document for an alias root ('props' or 'loop').
 const scenarios = {
-  'large document, no loops (30k nodes)': {
+  'large document, no loops (40k nodes)': {
     build: () => doc(...Array.from({ length: 5000 }, (_, i) => ['section', { id: `s${i}`, class: 'c' },
       ['h2', {}, `Title ${i}`], ['p', {}, 'Text ', ['strong', {}, 'bold'], binding('data.x')]])),
     data: { x: 1 },

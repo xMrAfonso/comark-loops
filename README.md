@@ -121,7 +121,7 @@ An empty array, `null` or missing collection renders the `#empty` slot, or nothi
 | `#empty` | When the collection is empty or missing. |
 | `#default` | As the loop body. Optional: content outside named slots is the body otherwise. |
 
-Slots can also be written as `<template name="empty">` or `<template v-slot:empty>`. Raw HTML `<template>` tags are treated as content, not slots.
+In Markdown, write slots as `#empty` and `#default`. A raw HTML `<template>` tag is content, not a slot. If you build the AST yourself, a slot is a `template` node named with `name`, `#name` or `v-slot:name`.
 
 ### Nested loops
 
@@ -160,7 +160,9 @@ A loop inside a component can iterate over that component's props:
 
 - The props come from the nearest enclosing element that has attributes (other than Comark's internal `$`).
 - Named slot templates (`#footer`, `v-slot:footer`) use their parent component's props.
-- `:` attributes are read as JSON, or otherwise as a path resolved against the props above that element. `className` is available as `class`.
+- `:` attributes are read as JSON, or otherwise as a path into `data`, `frontmatter`, `meta` or the props above that element. `className` is available as `class`.
+- A component can pass on all of its props at once, as in `:outer="props"`; `props.outer.members` then reads `members` from the outer component.
+- Values the renderer discards, such as objects containing a `template` or `innerHTML` key, are skipped in the same way.
 - Outside any component, `props` is the `props` option.
 
 By default, `:each="props.<name>"` is looked up in this order:
@@ -169,9 +171,9 @@ By default, `:each="props.<name>"` is looked up in this order:
 2. The `props` option.
 3. The enclosing component's props.
 
-With a custom `aliasRoot`, loop items are no longer under `props`, and the lookup matches the renderer exactly: inside a component only its props are used, and the `props` option applies only outside components.
+With a custom `aliasRoot`, loop items are no longer under `props`, and the lookup matches the renderer exactly: the props of the nearest enclosing element with attributes are used, and the `props` option applies only when there is no such element.
 
-Comark's HTML renderer handles two cases differently from its component renderers: it doesn't read `:` attributes as JSON for props, and named slot templates get their own props. Path attributes such as `:members="data.people"` outside named slots work the same everywhere.
+These rules follow Comark's component renderers, such as `@comark/vue`. Comark's HTML renderer builds props more simply: it doesn't read `:` attributes as JSON, doesn't expose `className` as `class`, doesn't filter values, and gives named slot templates their own props. With the HTML renderer, path attributes such as `:members="data.people"` outside named slots behave the same.
 
 ## Options
 
@@ -210,8 +212,8 @@ loops({ data, aliasRoot: 'loop' })
 ## {{ loop.group.name }}
 
 :::for{:each="loop.group.members" item="person"}
-:::person-card{:person="loop.person" :avatar="loop.person.image"}
-:::
+::::person-card{:person="loop.person" :avatar="loop.person.image"}
+::::
 :::
 ::
 ```
@@ -219,7 +221,7 @@ loops({ data, aliasRoot: 'loop' })
 With a custom root:
 
 - Items and indexes are available only under that root (`loop.<name>` here). A name that isn't defined resolves to `undefined`.
-- `props.*` always means component props.
+- `props.*` always means component props, or the `props` option outside components.
 - The root must be an identifier other than `data`, `frontmatter` or `meta`.
 
 ### Limits
@@ -228,7 +230,7 @@ Limits must be positive integers; `0` does not disable them. Exceeding a limit t
 
 ## Security
 
-- Only own data properties are read. Getters are never run, prototypes are never followed, and `__proto__`, `prototype` and `constructor` are not accessible.
+- Paths into `data`, `frontmatter`, `meta`, `props` and loop items read own data properties only. Getters are never run, prototypes are never followed, and `__proto__`, `prototype` and `constructor` are not accessible.
 - Item and index names must match `[A-Za-z_$][A-Za-z0-9_$]*` and must differ.
 - Loop values bound to URL attributes (`href`, `src`, `action` and similar) are dropped unless they use `http`, `https`, `mailto` or `tel`, or no scheme at all. `innerHTML`, `textContent` and `dangerouslySetInnerHTML` attributes are removed from expanded elements.
 - This is not a full sanitizer. For untrusted content, add Comark's `security()` plugin after `loops()`:
@@ -243,7 +245,7 @@ Plugins that provide collections or metadata should run before `loops()`; plugin
 
 ## How it works
 
-`loops()` runs in Comark's `post` parser hook. It repeats each loop body for every item, fills in bindings that refer to loop items, and replaces the `::for` node with the result. Every other binding, such as `{{ data.title }}`, is left for the renderer to resolve as usual. Your Markdown source is never changed.
+`loops()` runs in Comark's `post` parser hook. It repeats each loop body for every item, fills in bindings that refer to loop items, and replaces the `::for` node with the result. Every other binding, such as `{{ data.title }}`, is left for the renderer to resolve as usual. The only other change to attributes is removing the HTML-injection attributes listed under [Security](#security). Your Markdown source is never changed.
 
 Things to keep in mind:
 

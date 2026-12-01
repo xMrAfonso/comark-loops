@@ -66,6 +66,10 @@ type Frame = {
   inElement: boolean
   /** Lazily filled cache of resolved scope props. */
   cache?: Map<string, unknown>
+  /** Props in `cache` that the renderer would define (not dropped or missing). */
+  defined?: Set<string>
+  /** This scope as a forwarded `props` object. */
+  ref?: ScopeRef
   /** Iteration state, present on loop frames only. */
   loop?: IterationState
 }
@@ -89,6 +93,10 @@ type Context = {
   usedIterations: number
   usedNodes: number
   limits: { maxIterations: number; maxDepth: number; maxNodes: number }
+  /** Results of the renderer's unsafe-value check, per object. */
+  unsafeObjects: WeakMap<object, boolean>
+  /** The document-level scope as a forwarded `props` object. */
+  rootRef: ScopeRef
 }
 function checkLimit(value: number | undefined, fallback: number, name: string): number {
   if (value === undefined) return fallback
@@ -139,6 +147,25 @@ function resolveAlias(parts: string[], frame: Frame, ctx: Context): { matched: b
 }
 
 /**
+ * A whole props scope, as produced by forwarding `:x="props"`. Its keys are resolved
+ * on demand instead of materializing every attribute. Each scope has one instance,
+ * so the renderer's unsafe-value check is computed once per scope.
+ */
+class ScopeRef {
+  constructor(readonly scope: Frame | null) {}
+}
+function scopeRef(scope: Frame | null, ctx: Context): ScopeRef {
+  return scope === null ? ctx.rootRef : (scope.ref ??= new ScopeRef(scope))
+}
+/** Like `readPath`, but steps into forwarded scopes. */
+function readScoped(value: unknown, parts: string[], from: number, ctx: Context): unknown {
+  for (let i = from; i < parts.length && value !== undefined; i++) {
+    value = value instanceof ScopeRef ? scopeProp(value.scope, parts[i], ctx) : readOwn(value, parts[i])
+  }
+  return value
+}
+
+/**
  * Comark's component renderers scope `props` to the nearest ancestor element with
  * any own attributes besides `$`. Its values are the resolved attributes: `:`
  * values JSON-parsed, falling back to a path read against the scope above it, and
@@ -147,35 +174,156 @@ function resolveAlias(parts: string[], frame: Frame, ctx: Context): { matched: b
  */
 function scopeProp(scope: Frame | null, name: string, ctx: Context): unknown {
   if (scope === null) return readOwn(ctx.props, name)
-  if (FORBIDDEN.has(name) || DANGEROUS_PROPS.has(name.toLowerCase())) return undefined
-  const cache = scope.cache ??= new Map()
-  if (cache.has(name)) return cache.get(name)
-  let found: string | undefined
-  for (const key of Object.keys(scope.attrs!)) {
-    if (key === '$') continue
-    const bare = key.charCodeAt(0) === 58 ? key.slice(1) : key
-    if ((bare === 'className' ? 'class' : bare) === name) found = key
+  // Forwarding chains can be as deep as the document. Resolve dependencies with an
+  // explicit stack, so each resolution only reads values that are already cached.
+  // Dependencies always point to enclosing scopes, so the walk terminates.
+  const work: Array<[Frame, string]> = [[scope, name]]
+  while (work.length > 0) {
+    const [current, currentName] = work[work.length - 1]
+    if (current.cache?.has(currentName)) { work.pop(); continue }
+    const dependency = missingDependency(current, currentName, ctx)
+    if (dependency) { work.push(dependency); continue }
+    resolveScopeProp(current, currentName, ctx)
+    work.pop()
   }
-  let value: unknown
-  if (found !== undefined) {
-    const raw = readOwn(scope.attrs, found)
-    value = raw
-    if (found.charCodeAt(0) === 58 && typeof raw === 'string') {
-      try { value = JSON.parse(raw) } catch { value = renderPath(raw, scope.outer!, ctx) }
-      if (URL_KEYS.has(name.toLowerCase()) && typeof value === 'string' && !safeUrl(value)) value = undefined
+  return scope.cache!.get(name)
+}
+/** Map an attribute key to its renderer prop name, or undefined when the renderer drops it. */
+function propName(key: string): string | undefined {
+  if (key === '$') return undefined
+  const bare = key.charCodeAt(0) === 58 ? key.slice(1) : key
+  const lower = bare.toLowerCase()
+  if (DANGEROUS_PROPS.has(lower.replace(/^[.^]/, '')) || lower === '__v_isvnode') return undefined
+  return bare
+}
+/** Attribute keys that can supply prop `name`, in attribute order. */
+function candidateKeys(scope: Frame, name: string): string[] {
+  if (FORBIDDEN.has(name) || name === 'className') return []
+  const keys: string[] = []
+  for (const key of Object.keys(scope.attrs!)) {
+    const prop = propName(key)
+    if (prop === name || (name === 'class' && prop === 'className')) keys.push(key)
+  }
+  return keys
+}
+/** A scope prop that must be resolved before `name` can be, if any is still missing. */
+function missingDependency(scope: Frame, name: string, ctx: Context): [Frame, string] | undefined {
+  for (const key of candidateKeys(scope, name)) {
+    const raw = readOwn(scope.attrs, key)
+    // Strings starting with `props` are never valid JSON, so these are paths.
+    if (key.charCodeAt(0) !== 58 || typeof raw !== 'string' || (raw !== 'props' && !raw.startsWith('props.'))) continue
+    const parts = raw.split('.')
+    let target: Frame | null = scope.outer!
+    let value: unknown = scopeRef(target, ctx)
+    for (let i = 1; i < parts.length && target !== null; i++) {
+      if (!target.cache?.has(parts[i])) return [target, parts[i]]
+      value = target.cache.get(parts[i])
+      target = value instanceof ScopeRef && i < parts.length - 1 ? value.scope : null
+    }
+    // Checking a forwarded scope for unsafe keys reads all of its props.
+    if (value instanceof ScopeRef && value.scope !== null) {
+      for (const outer of Object.keys(value.scope.attrs!)) {
+        const prop = propName(outer)
+        const outerName = prop === 'className' ? 'class' : prop
+        if (outerName !== undefined && !value.scope.cache?.has(outerName)) return [value.scope, outerName]
+      }
     }
   }
+  return undefined
+}
+/**
+ * Mirror the renderer: attributes resolve in order into a result object (a later
+ * duplicate replaces the value but keeps the first position; a filtered value is
+ * skipped), then `className` is copied to `class` in that object's order.
+ */
+function resolveScopeProp(scope: Frame, name: string, ctx: Context): void {
+  const cache = scope.cache ??= new Map()
+  if (cache.has(name)) return
+  const keys = candidateKeys(scope, name)
+  let value: unknown
+  let best = -1
+  for (const slot of name === 'class' ? ['className', 'class'] : [name]) {
+    let first = -1
+    let slotValue: unknown
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i]
+      if (propName(key) !== slot) continue
+      const binding = key.charCodeAt(0) === 58
+      const raw = readOwn(scope.attrs, key)
+      let candidate = raw
+      if (binding && typeof raw === 'string') {
+        try { candidate = JSON.parse(raw) } catch { candidate = renderPath(raw, scope.outer!, ctx) }
+      }
+      if (unsafeRendererProp(slot, candidate, ctx)) continue
+      if (binding && URL_KEYS.has(slot.toLowerCase()) && typeof candidate === 'string' && !safeUrl(candidate)) continue
+      if (first === -1) first = i
+      slotValue = candidate
+    }
+    if (first > best) { best = first; value = slotValue }
+  }
+  if (best !== -1) (scope.defined ??= new Set()).add(name)
   cache.set(name, value)
-  return value
+}
+// Comark drops bound values containing these component-option or HTML-sink keys.
+const COMPONENT_OPTION_KEYS = new Set([
+  'template', 'render', 'ssrrender', 'setup', 'extends', 'mixins',
+  '__v_isvnode', '__isteleport', '__issuspense', '__iskeepalive',
+])
+function unsafeKey(key: string): boolean {
+  const lower = key.toLowerCase()
+  return COMPONENT_OPTION_KEYS.has(lower) || DANGEROUS_PROPS.has(lower.replace(/^[.^]/, ''))
+}
+function unsafeRendererProp(attribute: string, value: unknown, ctx: Context): boolean {
+  const name = attribute.toLowerCase().replace(/^(?:v-bind:|[:.^])+/, '').replace(/^(?:@|v-on:)/, 'on').replace(/[:_-]/g, '')
+  if (name === 'as' || name === 'is') return value != null && typeof value !== 'string'
+  if (name === 'tag' && (typeof value === 'function' || isRecord(value))) return true
+  return hasUnsafeKeys(value, ctx)
+}
+function hasUnsafeKeys(value: unknown, ctx: Context): boolean {
+  if (typeof value !== 'object' || value === null) return false
+  const known = ctx.unsafeObjects.get(value)
+  if (known !== undefined) return known
+  const seen = new Set<object>()
+  const pending: unknown[] = [value]
+  let found = false
+  while (pending.length > 0 && !found) {
+    const current = pending.pop()
+    if (typeof current !== 'object' || current === null || seen.has(current)) continue
+    const cached = ctx.unsafeObjects.get(current)
+    if (cached !== undefined) { found = cached; continue }
+    seen.add(current)
+    if (current instanceof ScopeRef) {
+      // A forwarded scope is the renderer's props object: its defined props and their values.
+      const scope = current.scope
+      if (scope === null) { pending.push(ctx.props); continue }
+      for (const key of Object.keys(scope.attrs!)) {
+        const prop = propName(key)
+        if (prop === undefined) continue
+        const name = prop === 'className' ? 'class' : prop
+        const value = scopeProp(scope, name, ctx)
+        if (!scope.defined?.has(name)) continue
+        if (unsafeKey(name)) { found = true; break }
+        pending.push(value)
+      }
+      continue
+    }
+    const array = Array.isArray(current)
+    for (const key of Object.keys(current)) {
+      if (!array && unsafeKey(key)) { found = true; break }
+      pending.push(readOwn(current, key))
+    }
+  }
+  ctx.unsafeObjects.set(value, found)
+  if (!found) for (const object of seen) ctx.unsafeObjects.set(object, false)
+  return found
 }
 /** Comark's `get(renderData, path)` with own-property reads, for the scope above an element. */
 function renderPath(path: string, scope: Frame | null, ctx: Context): unknown {
   const parts = path.split('.')
   const root = parts[0]
   if (root === 'props') {
-    // A bare `props` (the whole scope object) is not materialized; only keys are.
-    if (parts.length === 1) return undefined
-    return readPath(scopeProp(scope, parts[1], ctx), parts, 2)
+    if (parts.length === 1) return scopeRef(scope, ctx)
+    return readScoped(scopeProp(scope, parts[1], ctx), parts, 2, ctx)
   }
   if (!RENDER_ROOTS.has(root)) return undefined
   return readPath(ctx[root as 'data'], parts, 1)
@@ -198,7 +346,9 @@ function collection(value: unknown, frame: Frame, ctx: Context): unknown {
   const value0 = ctx.sharedProps && Object.hasOwn(ctx.props, name)
     ? readOwn(ctx.props, name)
     : scopeProp(frame.scope, name, ctx)
-  return readPath(value0, parts, 2)
+  const items = readScoped(value0, parts, 2, ctx)
+  // A whole forwarded scope is an object, not a collection.
+  return items instanceof ScopeRef ? {} : items
 }
 function alias(value: unknown, name: string, fallback?: string): string | undefined {
   if (value === undefined || value === null || value === '') return fallback
@@ -217,7 +367,7 @@ function slotName(attrs: Dict): string | undefined {
 /** The renderer's slot test: a `name` or `v-slot:` attribute. */
 function rendererSlot(attrs: Dict): boolean {
   if (attrs.name) return true
-  for (const key of Object.keys(attrs)) if (key.startsWith('v-slot:')) return true
+  for (const key of Object.keys(attrs)) if (key.startsWith('v-slot:') && key.length > 7) return true
   return false
 }
 function hasOwnAttrs(attrs: Dict): boolean {
@@ -373,7 +523,9 @@ function expandNodes(nodes: LoopNode[], ctx: Context): LoopNode[] {
     const isSlot = tag === 'template' && frame.inElement && rendererSlot(nextAttrs)
     const child: Frame = {
       nodes: node.slice(2) as LoopNode[], index: 0, output: element as LoopNode[], aliases: frame.aliases,
-      depth: frame.depth, scope: frame.scope, inElement: true,
+      // The renderer renders a slot template's children directly, so templates among
+      // them are ordinary elements rather than slots.
+      depth: frame.depth, scope: frame.scope, inElement: !isSlot,
     }
     if (!isSlot && hasOwnAttrs(nextAttrs)) { child.attrs = nextAttrs; child.outer = frame.scope; child.scope = child }
     pending.push(child)
@@ -392,7 +544,8 @@ export function expandLoops<T extends LoopDocument>(document: T, options: LoopsO
     data: options.data ?? {}, frontmatter: document.frontmatter ?? {},
     meta: document.meta ?? {}, props: options.props ?? {},
     aliasRoot, sharedProps: aliasRoot === 'props',
-    usedIterations: 0, usedNodes: 0, limits,
+    usedIterations: 0, usedNodes: 0, limits, unsafeObjects: new WeakMap(),
+    rootRef: new ScopeRef(null),
   }
   return { ...document, nodes: expandNodes(document.nodes, ctx) }
 }
