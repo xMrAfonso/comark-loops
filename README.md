@@ -34,6 +34,10 @@ const data = {
   people: [{ name: 'Ada' }, { name: 'Grace' }],
 }
 
+const source = `::for{:each="data.people" item="person"}
+## {{ props.person.name }}
+::`
+
 const document = await parseMarkdown(source, {
   plugins: [binding(), loops({ data })],
 })
@@ -75,7 +79,7 @@ document = expandLoops(template, { data })
 
 | Attribute | Default | Description |
 | --- | --- | --- |
-| `:each` | | The collection: a path such as `data.people`, or a JSON array such as `'["a", "b"]'`. |
+| `:each` | | The collection: a path such as `data.people`, or a JSON array such as `'["a", "b"]'`. Also accepted as `each`. |
 | `item` | `item` | Name for the current item. |
 | `index` | | Optional name for the zero-based index. |
 | `key` | | Optional item property path whose values must be present and unique. |
@@ -159,13 +163,13 @@ A loop inside a component can iterate over that component's props:
 - `:` attributes are read as JSON, or otherwise as a path resolved against the props above that element. `className` is available as `class`.
 - Outside any component, `props` is the `props` option.
 
-The order in which `:each="props.<name>"` is looked up:
+By default, `:each="props.<name>"` is looked up in this order:
 
 1. A loop item or index with that name.
 2. The `props` option.
 3. The enclosing component's props.
 
-With a custom `aliasRoot`, loop items are no longer under `props`, and the enclosing component's props come before the `props` option, exactly as in the renderer.
+With a custom `aliasRoot`, loop items are no longer under `props`, and the lookup matches the renderer exactly: inside a component only its props are used, and the `props` option applies only outside components.
 
 Comark's HTML renderer handles two cases differently from its component renderers: it doesn't read `:` attributes as JSON for props, and named slot templates get their own props. Path attributes such as `:members="data.people"` outside named slots work the same everywhere.
 
@@ -185,7 +189,7 @@ loops({
 | Option | Default | Description |
 | --- | --- | --- |
 | `data` | `{}` | Data for collections. Pass the same object to the renderer. |
-| `props` | `{}` | Props available outside any component. |
+| `props` | `{}` | Props for collections. See [Component props](#component-props) for how they combine with component props. |
 | `aliasRoot` | `'props'` | Where loop items and indexes are available. See below. |
 | `maxIterations` | `1000` | Total iterations across all loops in a document. |
 | `maxDepth` | `12` | Maximum number of nested loops. |
@@ -214,7 +218,7 @@ loops({ data, aliasRoot: 'loop' })
 
 With a custom root:
 
-- Items and indexes are available only as `loop.<name>`. A name that isn't defined resolves to `undefined`.
+- Items and indexes are available only under that root (`loop.<name>` here). A name that isn't defined resolves to `undefined`.
 - `props.*` always means component props.
 - The root must be an identifier other than `data`, `frontmatter` or `meta`.
 
@@ -226,7 +230,7 @@ Limits must be positive integers; `0` does not disable them. Exceeding a limit t
 
 - Only own data properties are read. Getters are never run, prototypes are never followed, and `__proto__`, `prototype` and `constructor` are not accessible.
 - Item and index names must match `[A-Za-z_$][A-Za-z0-9_$]*` and must differ.
-- Loop values bound to URL attributes (`href`, `src`, `action` and similar) are dropped unless they use `http`, `https`, `mailto` or `tel`, or no scheme at all. `innerHTML`, `textContent` and `dangerouslySetInnerHTML` attributes are removed.
+- Loop values bound to URL attributes (`href`, `src`, `action` and similar) are dropped unless they use `http`, `https`, `mailto` or `tel`, or no scheme at all. `innerHTML`, `textContent` and `dangerouslySetInnerHTML` attributes are removed from expanded elements.
 - This is not a full sanitizer. For untrusted content, add Comark's `security()` plugin after `loops()`:
 
 ```ts

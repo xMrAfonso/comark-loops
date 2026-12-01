@@ -14,7 +14,10 @@ export interface LoopDocument {
 export interface LoopsOptions {
   /** Renderer data. Pass the same object to the renderer. */
   data?: Record<string, unknown>
-  /** Additional props available outside any loop. */
+  /**
+   * Props for collections. Used at document level, and with the default `aliasRoot`
+   * also checked before the enclosing component's props.
+   */
   props?: Record<string, unknown>
   /**
    * Root under which loop aliases are bound (default: `'props'`).
@@ -81,7 +84,7 @@ type Context = {
   props: Dict
   /** Alias namespace root. */
   aliasRoot: string
-  /** True when aliases share the `props` root (0.1.1 behavior). */
+  /** True when aliases share the `props` root (the default). */
   sharedProps: boolean
   usedIterations: number
   usedNodes: number
@@ -190,7 +193,8 @@ function collection(value: unknown, frame: Frame, ctx: Context): unknown {
   const root = parts[0]
   if (root !== 'props') return readPath(ctx[root as 'data'], parts, 1)
   const name = parts[1]
-  // With shared props, supplied root props win as in 0.1.1; enclosing scopes are a fallback.
+  // With shared props, the `props` option wins and enclosing scopes are a fallback.
+  // Otherwise the renderer's rule applies: the nearest scope, or the option at document level.
   const value0 = ctx.sharedProps && Object.hasOwn(ctx.props, name)
     ? readOwn(ctx.props, name)
     : scopeProp(frame.scope, name, ctx)
@@ -243,7 +247,7 @@ function track(ctx: Context): void {
 }
 function safeUrl(value: string): boolean {
   // Browsers ignore ASCII controls inside URL schemes; normalize before checking.
-  const normalized = value.replace(/[\u0000- \u007f]/g, '')
+  const normalized = value.replace(/[\x00-\x20\x7f]/g, '')
   const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(normalized)?.[1]?.toLowerCase()
   return !scheme || ['http', 'https', 'mailto', 'tel'].includes(scheme)
 }
@@ -392,5 +396,5 @@ export function expandLoops<T extends LoopDocument>(document: T, options: LoopsO
   }
   return { ...document, nodes: expandNodes(document.nodes, ctx) }
 }
-/** Alias of {@link expandLoops}, kept for code written against 0.1.0. */
+/** Alias of {@link expandLoops}. */
 export const expandDocument = expandLoops
