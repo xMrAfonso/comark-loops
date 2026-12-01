@@ -101,7 +101,7 @@ Inside the loop, the item and index are available as `props.<name>`. They also w
 
 ### Collections
 
-A collection path starts with one of:
+A collection path starts with one of these roots, or with your custom [`aliasRoot`](#aliasroot):
 
 | Root | Reads from |
 | --- | --- |
@@ -162,8 +162,11 @@ A loop inside a component can iterate over that component's props:
 - Named slot templates (`#footer`, `v-slot:footer`) use their parent component's props.
 - `:` attributes are read as JSON, or otherwise as a path into `data`, `frontmatter`, `meta` or the props above that element. `className` is available as `class`.
 - A component can pass on all of its props at once, as in `:outer="props"`; `props.outer.members` then reads `members` from the outer component.
-- Values the renderer discards, such as objects containing a `template` or `innerHTML` key, are skipped in the same way.
+- Values the renderer discards, such as objects containing a `template` or `innerHTML` key or bound URLs with a `javascript:` scheme, are skipped in the same way.
 - Outside any component, `props` is the `props` option.
+- Comark's Vue renderer sets its own `key` on every element, so don't use a prop named `key` as a collection.
+
+The `props` option exists only during expansion: renderers never receive it. Use it to supply collections; ordinary bindings such as `{{ props.title }}` are still resolved by the renderer, which doesn't know these values.
 
 By default, `:each="props.<name>"` is looked up in this order:
 
@@ -171,9 +174,9 @@ By default, `:each="props.<name>"` is looked up in this order:
 2. The `props` option.
 3. The enclosing component's props.
 
-With a custom `aliasRoot`, loop items are no longer under `props`, and the lookup matches the renderer exactly: the props of the nearest enclosing element with attributes are used, and the `props` option applies only when there is no such element.
+With a custom `aliasRoot`, loop items are no longer under `props`, and the lookup follows the renderer: the props of the nearest enclosing element with attributes are used, and the `props` option applies only when there is no such element.
 
-These rules follow Comark's component renderers, such as `@comark/vue`. Comark's HTML renderer builds props more simply: it doesn't read `:` attributes as JSON, doesn't expose `className` as `class`, doesn't filter values, and gives named slot templates their own props. With the HTML renderer, path attributes such as `:members="data.people"` outside named slots behave the same.
+These rules follow Comark's component renderers, such as `@comark/vue`. Comark's HTML renderer builds props more simply: it doesn't read `:` attributes as JSON, doesn't expose `className` as `class`, doesn't drop objects with unsafe keys, and gives named slot templates their own props. With the HTML renderer, path attributes such as `:members="data.people"` outside named slots behave the same.
 
 ## Options
 
@@ -222,16 +225,16 @@ With a custom root:
 
 - Items and indexes are available only under that root (`loop.<name>` here). A name that isn't defined resolves to `undefined`.
 - `props.*` always means component props, or the `props` option outside components.
-- The root must be an identifier other than `data`, `frontmatter` or `meta`.
+- The root must be an identifier other than `data`, `frontmatter`, `meta`, `__proto__`, `prototype` or `constructor`.
 
 ### Limits
 
-Limits must be positive integers; `0` does not disable them. Exceeding a limit throws instead of truncating the output. Each expansion starts with a fresh budget.
+Limits must be positive safe integers; `0` does not disable them. Exceeding a limit throws instead of truncating the output. Each expansion starts with a fresh budget.
 
 ## Security
 
-- Paths into `data`, `frontmatter`, `meta`, `props` and loop items read own data properties only. Getters are never run, prototypes are never followed, and `__proto__`, `prototype` and `constructor` are not accessible.
-- Item and index names must match `[A-Za-z_$][A-Za-z0-9_$]*` and must differ.
+- Paths into `data`, `frontmatter`, `meta`, the `props` option and loop items read own data properties only. Getters are never run, prototypes are never followed, and `__proto__`, `prototype` and `constructor` are not accessible.
+- Item and index names must match `[A-Za-z_$][A-Za-z0-9_$]*`, must differ, and cannot be `__proto__`, `prototype` or `constructor`.
 - Loop values bound to URL attributes (`href`, `src`, `action` and similar) are dropped unless they use `http`, `https`, `mailto` or `tel`, or no scheme at all. `innerHTML`, `textContent` and `dangerouslySetInnerHTML` attributes are removed from expanded elements.
 - This is not a full sanitizer. For untrusted content, add Comark's `security()` plugin after `loops()`:
 

@@ -235,3 +235,38 @@ test('slot detection matches the renderer for empty v-slot and nested templates'
   const nested = doc(['card', { ':members': '["Ada"]' }, ['template', { name: 'footer' }, ['template', { name: 'inner' }, loop('props.members', ['x'])]]])
   assert.deepEqual(get(nested, LOOP)[0][2][2].slice(2), [])
 })
+test('bound URL props in a scope follow the renderer URL rules', () => {
+  const src = doc(['card', { ':src': 'data.src' }, loop('props.src', ['x'])])
+  assert.throws(() => get(src, { ...LOOP, data: { src: 'data:image/png;base64,AAAA' } }), /must resolve to an array/, 'image data URL is kept')
+  const poster = doc(['card', { ':poster': 'data.poster' }, loop('props.poster', ['x'])])
+  assert.deepEqual(get(poster, { ...LOOP, data: { poster: 'data:text/plain,document' } })[0].slice(2), [], 'non-image data URL is dropped')
+  assert.deepEqual(get(poster, { ...LOOP, data: { poster: 'javascript%3Aalert(1)' } })[0].slice(2), [], 'percent-encoded script URL is dropped')
+})
+test('the unsafe-value filter inspects values under every key', () => {
+  const tree = doc(['card', { ':members': 'data.members' }, loop('props.members', ['x'])])
+  const members = JSON.parse('[{"label":"Ada","constructor":{"template":"layout"}}]')
+  assert.deepEqual(get(tree, { ...LOOP, data: { members } })[0].slice(2), [])
+})
+test('forwarding a scope with many attributes stays linear', () => {
+  const attrs = { ':members': '[1]' }
+  for (let i = 0; i < 4000; i++) attrs[`a${i}`] = 'x'
+  const tree = doc(['card', attrs, ['inner', { ':outer': 'props' }, loop('props.outer.members', ['found'])]])
+  const start = performance.now()
+  assert.deepEqual(get(tree, LOOP)[0][2].slice(2), ['found'])
+  assert.ok(performance.now() - start < 500, `took ${performance.now() - start} ms`)
+})
+test('the first v-slot key decides whether a template is a slot', () => {
+  const tree = doc(['card', { members: ['outer'] },
+    ['template', { 'v-slot:': '', 'v-slot:footer': '', members: ['inner'] }, loop('props.members', [value('loop.item')])]])
+  assert.deepEqual(values(get(tree, LOOP)[0][2].slice(2)), ['inner'])
+})
+test('VNode marker attributes are dropped in every spelling', () => {
+  const tree = doc(['card', { ':v-bind:__v_isvnode': '["x"]' }, loop('props.v-bind:__v_isvnode', ['x'])])
+  assert.deepEqual(get(tree, LOOP)[0].slice(2), [])
+})
+test('entity-encoded script URLs are dropped like in the renderer', () => {
+  for (const url of ['"java&#x73;cript:alert(1)"', '"javascript&colon;alert(1)"', '"data&#58;text/html,hi"']) {
+    const tree = doc(['div', { href: ['Ada'], ':href': url }, loop('props.href', [value('loop.item')])])
+    assert.deepEqual(values(get(tree, LOOP)[0].slice(2)), ['Ada'])
+  }
+})

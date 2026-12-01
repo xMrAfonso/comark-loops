@@ -70,6 +70,10 @@ type Frame = {
   defined?: Set<string>
   /** This scope as a forwarded `props` object. */
   ref?: ScopeRef
+  /** Attributes indexed by prop name, built on first lookup. */
+  lookup?: ScopeLookup
+  /** How many of `lookup.names` are known to be cached. */
+  warmed?: number
   /** Iteration state, present on loop frames only. */
   loop?: IterationState
 }
@@ -193,22 +197,43 @@ function propName(key: string): string | undefined {
   if (key === '$') return undefined
   const bare = key.charCodeAt(0) === 58 ? key.slice(1) : key
   const lower = bare.toLowerCase()
-  if (DANGEROUS_PROPS.has(lower.replace(/^[.^]/, '')) || lower === '__v_isvnode') return undefined
+  if (DANGEROUS_PROPS.has(lower.replace(/^[.^]/, ''))) return undefined
+  if (lower.replace(/^(?::|v-bind:)/, '') === '__v_isvnode') return undefined
   return bare
 }
-/** Attribute keys that can supply prop `name`, in attribute order. */
-function candidateKeys(scope: Frame, name: string): string[] {
-  if (FORBIDDEN.has(name) || name === 'className') return []
-  const keys: string[] = []
-  for (const key of Object.keys(scope.attrs!)) {
-    const prop = propName(key)
-    if (prop === name || (name === 'class' && prop === 'className')) keys.push(key)
+/** A scope's attributes indexed by renderer prop name, built once per scope. */
+type ScopeLookup = {
+  /** Prop name to its attribute keys and their positions, in attribute order. */
+  keys: Map<string, Array<[string, number]>>
+  /** Distinct names in the renderer's props object (`className` appears as `class`). */
+  names: string[]
+}
+function scopeLookup(scope: Frame): ScopeLookup {
+  if (scope.lookup) return scope.lookup
+  const keys = new Map<string, Array<[string, number]>>()
+  const names = new Set<string>()
+  const attrKeys = Object.keys(scope.attrs!)
+  for (let i = 0; i < attrKeys.length; i++) {
+    const prop = propName(attrKeys[i])
+    if (prop === undefined) continue
+    let list = keys.get(prop)
+    if (!list) keys.set(prop, list = [])
+    list.push([attrKeys[i], i])
+    names.add(prop === 'className' ? 'class' : prop)
   }
-  return keys
+  return scope.lookup = { keys, names: [...names] }
+}
+/** Attribute keys that can supply prop `name`, with their positions, in attribute order. */
+function candidateKeys(scope: Frame, name: string): Array<[string, number]> {
+  if (FORBIDDEN.has(name) || name === 'className') return []
+  const { keys } = scopeLookup(scope)
+  const own = keys.get(name) ?? []
+  if (name !== 'class') return own
+  return [...own, ...(keys.get('className') ?? [])].sort((a, b) => a[1] - b[1])
 }
 /** A scope prop that must be resolved before `name` can be, if any is still missing. */
 function missingDependency(scope: Frame, name: string, ctx: Context): [Frame, string] | undefined {
-  for (const key of candidateKeys(scope, name)) {
+  for (const [key] of candidateKeys(scope, name)) {
     const raw = readOwn(scope.attrs, key)
     // Strings starting with `props` are never valid JSON, so these are paths.
     if (key.charCodeAt(0) !== 58 || typeof raw !== 'string' || (raw !== 'props' && !raw.startsWith('props.'))) continue
@@ -220,13 +245,15 @@ function missingDependency(scope: Frame, name: string, ctx: Context): [Frame, st
       value = target.cache.get(parts[i])
       target = value instanceof ScopeRef && i < parts.length - 1 ? value.scope : null
     }
-    // Checking a forwarded scope for unsafe keys reads all of its props.
+    // Checking a forwarded scope for unsafe keys reads all of its props. A cursor keeps
+    // this linear in the number of attributes across retries.
     if (value instanceof ScopeRef && value.scope !== null) {
-      for (const outer of Object.keys(value.scope.attrs!)) {
-        const prop = propName(outer)
-        const outerName = prop === 'className' ? 'class' : prop
-        if (outerName !== undefined && !value.scope.cache?.has(outerName)) return [value.scope, outerName]
-      }
+      const forwarded = value.scope
+      const { names } = scopeLookup(forwarded)
+      let cursor = forwarded.warmed ?? 0
+      while (cursor < names.length && forwarded.cache?.has(names[cursor])) cursor++
+      forwarded.warmed = cursor
+      if (cursor < names.length) return [forwarded, names[cursor]]
     }
   }
   return undefined
@@ -245,8 +272,7 @@ function resolveScopeProp(scope: Frame, name: string, ctx: Context): void {
   for (const slot of name === 'class' ? ['className', 'class'] : [name]) {
     let first = -1
     let slotValue: unknown
-    for (let i = 0; i < keys.length; i++) {
-      const key = keys[i]
+    for (const [key, position] of keys) {
       if (propName(key) !== slot) continue
       const binding = key.charCodeAt(0) === 58
       const raw = readOwn(scope.attrs, key)
@@ -255,14 +281,62 @@ function resolveScopeProp(scope: Frame, name: string, ctx: Context): void {
         try { candidate = JSON.parse(raw) } catch { candidate = renderPath(raw, scope.outer!, ctx) }
       }
       if (unsafeRendererProp(slot, candidate, ctx)) continue
-      if (binding && URL_KEYS.has(slot.toLowerCase()) && typeof candidate === 'string' && !safeUrl(candidate)) continue
-      if (first === -1) first = i
+      if (binding && rendererDropsUrl(slot, candidate)) continue
+      if (first === -1) first = position
       slotValue = candidate
     }
     if (first > best) { best = first; value = slotValue }
   }
   if (best !== -1) (scope.defined ??= new Set()).add(name)
   cache.set(name, value)
+}
+function normalizePropName(attribute: string): string {
+  return attribute.toLowerCase().replace(/^(?:v-bind:|[:.^])+/, '').replace(/^(?:@|v-on:)/, 'on').replace(/[:_-]/g, '')
+}
+const URL_PROPS = new Set(['to', 'action', 'poster', 'cite', 'background', 'ping', 'longdesc'])
+const URL_PROP_SUFFIX = /(?:href|src|url|uri|link)s?$/
+// The named entities Comark decodes before checking a URL.
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", colon: ':', sol: '/',
+  bsol: String.fromCharCode(92), Tab: String.fromCharCode(9), NewLine: String.fromCharCode(10),
+}
+function decodeHtmlEntities(value: string): string {
+  let result = value
+  for (let pass = 0; pass < 10; pass++) {
+    const decoded = result
+      .replace(/&#x([0-9a-f]+);?/gi, (match, hex: string) => {
+        const code = Number.parseInt(hex, 16)
+        return code <= 0x10ffff ? String.fromCodePoint(code) : match
+      })
+      .replace(/&#(\d+);?/g, (match, dec: string) => {
+        const code = Number.parseInt(dec, 10)
+        return code <= 0x10ffff ? String.fromCodePoint(code) : match
+      })
+      .replace(/&([a-z]+);?/gi, (match, name: string) => Object.hasOwn(NAMED_ENTITIES, name) ? NAMED_ENTITIES[name] : match)
+    if (decoded === result) break
+    result = decoded
+  }
+  return result
+}
+/**
+ * Comark's check for bound URL props: after percent and HTML-entity decoding,
+ * script protocols and non-image `data:` URLs are dropped.
+ */
+function rendererDropsUrl(attribute: string, value: unknown): boolean {
+  if (typeof value !== 'string') return false
+  const name = normalizePropName(attribute)
+  if (!URL_PROPS.has(name) && !URL_PROP_SUFFIX.test(name)) return false
+  if (!value.includes(':') && !value.includes('&') && !value.includes('%')) return false
+  let decoded = value
+  try { decoded = decodeURIComponent(value) } catch { /* keep the raw value */ }
+  let url: URL
+  try { url = new URL(decodeHtmlEntities(decoded)) } catch { return false }
+  if (url.protocol === 'javascript:' || url.protocol === 'vbscript:') return true
+  if (url.protocol !== 'data:') return false
+  const body = url.href.slice('data:'.length)
+  let end = 0
+  while (end < body.length && body[end] !== ',' && body[end] !== ';') end++
+  return !body.slice(0, end).trim().toLowerCase().startsWith('image/')
 }
 // Comark drops bound values containing these component-option or HTML-sink keys.
 const COMPONENT_OPTION_KEYS = new Set([
@@ -274,7 +348,7 @@ function unsafeKey(key: string): boolean {
   return COMPONENT_OPTION_KEYS.has(lower) || DANGEROUS_PROPS.has(lower.replace(/^[.^]/, ''))
 }
 function unsafeRendererProp(attribute: string, value: unknown, ctx: Context): boolean {
-  const name = attribute.toLowerCase().replace(/^(?:v-bind:|[:.^])+/, '').replace(/^(?:@|v-on:)/, 'on').replace(/[:_-]/g, '')
+  const name = normalizePropName(attribute)
   if (name === 'as' || name === 'is') return value != null && typeof value !== 'string'
   if (name === 'tag' && (typeof value === 'function' || isRecord(value))) return true
   return hasUnsafeKeys(value, ctx)
@@ -296,10 +370,7 @@ function hasUnsafeKeys(value: unknown, ctx: Context): boolean {
       // A forwarded scope is the renderer's props object: its defined props and their values.
       const scope = current.scope
       if (scope === null) { pending.push(ctx.props); continue }
-      for (const key of Object.keys(scope.attrs!)) {
-        const prop = propName(key)
-        if (prop === undefined) continue
-        const name = prop === 'className' ? 'class' : prop
+      for (const name of scopeLookup(scope).names) {
         const value = scopeProp(scope, name, ctx)
         if (!scope.defined?.has(name)) continue
         if (unsafeKey(name)) { found = true; break }
@@ -310,7 +381,9 @@ function hasUnsafeKeys(value: unknown, ctx: Context): boolean {
     const array = Array.isArray(current)
     for (const key of Object.keys(current)) {
       if (!array && unsafeKey(key)) { found = true; break }
-      pending.push(readOwn(current, key))
+      // Like Comark, inspect every value, including ones under keys paths may not read.
+      const descriptor = Object.getOwnPropertyDescriptor(current, key)
+      if (descriptor && 'value' in descriptor) pending.push(descriptor.value)
     }
   }
   ctx.unsafeObjects.set(value, found)
@@ -367,7 +440,8 @@ function slotName(attrs: Dict): string | undefined {
 /** The renderer's slot test: a `name` or `v-slot:` attribute. */
 function rendererSlot(attrs: Dict): boolean {
   if (attrs.name) return true
-  for (const key of Object.keys(attrs)) if (key.startsWith('v-slot:') && key.length > 7) return true
+  // The renderer stops at the first `v-slot:` key, even when its name is empty.
+  for (const key of Object.keys(attrs)) if (key.startsWith('v-slot:')) return key.length > 7
   return false
 }
 function hasOwnAttrs(attrs: Dict): boolean {
