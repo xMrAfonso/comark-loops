@@ -1,40 +1,57 @@
 {
   "name": "comark-loops",
-  "version": "0.1.0",
-  "description": "Standalone Comark ::for directive plugin with scoped bindings and Vue/Nuxt integration",
+  "version": "0.1.2",
+  "description": "Framework-agnostic Comark ::for plugin with scoped bindings and nested loops",
+  "keywords": [
+    "comark",
+    "comark-plugin",
+    "markdown",
+    "loops"
+  ],
   "type": "module",
   "license": "MIT",
   "sideEffects": false,
-  "files": ["dist", "README.md", "LICENSE"],
-  "repository": { "type": "git", "url": "git+https://github.com/xMrAfonso/comark-loops.git" },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xMrAfonso/comark-loops.git"
+  },
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
-    "./vue": { "types": "./dist/vue.d.ts", "import": "./dist/vue.js" },
-    "./core": { "types": "./dist/core.d.ts", "import": "./dist/core.js" }
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./core": {
+      "types": "./dist/core.d.ts",
+      "import": "./dist/core.js"
+    }
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "bun run build && node --test tests/*.test.mjs",
     "check": "bun run typecheck && bun run test",
-    "prepack": "bun run check"
+    "prepack": "bun run check",
+    "bench": "bun run build && node bench/bench.mjs"
   },
   "peerDependencies": {
-    "comark": "^0.7.0",
-    "@comark/vue": "^0.7.0",
-    "vue": "^3.5.0"
-  },
-  "peerDependenciesMeta": {
-    "@comark/vue": { "optional": true },
-    "vue": { "optional": true }
+    "comark": ">=0.7.0 <0.10.0"
   },
   "devDependencies": {
-    "@comark/vue": "0.7.0",
-    "@comark/html": "0.7.0",
+    "@comark/html": "0.9.2",
+    "@comark/vue": "0.9.2",
     "@vue/server-renderer": "^3.5.0",
-    "comark": "0.7.0",
+    "comark": "0.9.2",
+    "comark-loops-0.1.0": "npm:comark-loops@0.1.0",
+    "comark-loops-0.1.1": "npm:comark-loops@0.1.1",
     "typescript": "^5.9.3",
     "vue": "^3.5.0"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  }
 }

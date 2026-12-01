@@ -2,12 +2,12 @@ import type { ComarkPlugin } from 'comark'
 import { expandLoops } from './core.js'
 import type { LoopsOptions } from './core.js'
 
-export { expandLoops } from './core.js'
+export { expandLoops, expandDocument } from './core.js'
 export type { LoopsOptions, LoopDocument, LoopNode } from './core.js'
 
 /**
  * Comark parse-time plugin. Add `binding()` separately when using `{{ }}`.
- * For reactive Vue rendering use `LoopsMarkdown` from `comark-loops/vue`.
+ * Reparse the original source when data changes, then use any Comark renderer.
  */
 export function loops(options: LoopsOptions = {}): ComarkPlugin {
   return {
