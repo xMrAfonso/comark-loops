@@ -33,10 +33,10 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "bun run build && node --test tests/*.test.mjs",
+    "test": "bun run build && bun test tests",
     "check": "bun run typecheck && bun run test",
     "prepack": "bun run check",
-    "bench": "bun run build && node bench/bench.mjs"
+    "bench": "bun run build && bun bench/bench.mjs"
   },
   "peerDependencies": {
     "comark": ">=0.7.0 <0.10.0"

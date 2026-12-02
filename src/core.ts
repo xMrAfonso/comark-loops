@@ -479,7 +479,7 @@ function rewriteAttrs(attrs: Dict, frame: Frame, ctx: Context): Dict {
   const out: Dict = Object.create(null) as Dict
   for (const key of Object.keys(attrs)) {
     const value = attrs[key]
-    if (key === '$') { out[key] = value; continue }
+    if (key === '$') { out[key] = copyMeta(value); continue }
     const cleanKey = key.charCodeAt(0) === 58 ? key.slice(1) : key
     if (DANGEROUS_PROPS.has(cleanKey.toLowerCase())) continue
     if (cleanKey !== key && typeof value === 'string') {
@@ -495,6 +495,10 @@ function rewriteAttrs(attrs: Dict, frame: Frame, ctx: Context): Dict {
   }
   return out
 }
+/** Copy Comark's `$` metadata so flags on output nodes can change without touching the input. */
+function copyMeta(value: unknown): unknown {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? { ...value } : value
+}
 /** Copy a preserved subtree (raw HTML or comment) so output never shares mutable nodes with input. */
 function copyPreserved(children: LoopNode[], ctx: Context): LoopNode[] {
   const root: LoopNode[] = []
@@ -505,7 +509,9 @@ function copyPreserved(children: LoopNode[], ctx: Context): LoopNode[] {
       // Preserved descendants count toward maxNodes like any other output node.
       track(ctx)
       if (!Array.isArray(node)) { target.push(node); continue }
-      const copy: Element = [node[0], { ...node[1] }]
+      const attrs = { ...node[1] }
+      if (Object.hasOwn(attrs, '$')) attrs.$ = copyMeta(attrs.$)
+      const copy: Element = [node[0], attrs]
       target.push(copy)
       if (node.length > 2) pending.push([node.slice(2) as LoopNode[], copy as LoopNode[]])
     }

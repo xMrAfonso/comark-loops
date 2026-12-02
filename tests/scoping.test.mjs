@@ -90,7 +90,8 @@ test('loop iterations inside a component share its scope; aliases flow into comp
   ], { item: 'group' }))
   const output = get(tree, { ...LOOP, data: { groups: [{ items: [1, 2] }, { items: [3] }] } })
   assert.deepEqual(output.map(card => values(card.slice(2))), [[1, 2], [3]])
-  assert.equal(output[0][1].$, tree.nodes[0][2][1].$, '$ is preserved by reference')
+  assert.deepEqual(output[0][1].$, tree.nodes[0][2][1].$, '$ is preserved')
+  assert.notEqual(output[0][1].$, tree.nodes[0][2][1].$, '$ is copied, not shared')
 })
 test('$ alone does not create a scope', () => {
   const tree = doc(['card', { ':members': '["a"]' }, ['p', { $: { line: 1 } }, loop('props.members', ['x'])]])
@@ -147,6 +148,15 @@ test('raw HTML and comment subtrees are copied, not shared with the input', () =
   assert.notEqual(div1[2], source[2])
   assert.notEqual(div1[2][1], source[2][1])
   assert.notEqual(div1[2], div2[2])
+  // `$` metadata is copied too, on raw roots, raw descendants and ordinary elements.
+  const meta = doc(['div', { $: { html: 1 } }, ['span', { $: { html: 1 } }, 'hi']], ['p', { $: { line: 1 } }, 'x'])
+  const [rawRoot, plain] = get(meta)
+  rawRoot[1].$.html = 0
+  rawRoot[2][1].$.html = 0
+  plain[1].$.line = 9
+  assert.equal(meta.nodes[0][1].$.html, 1)
+  assert.equal(meta.nodes[0][2][1].$.html, 1)
+  assert.equal(meta.nodes[1][1].$.line, 1)
 })
 
 test('deep ASTs and wide outputs do not hit call-stack or argument limits', () => {

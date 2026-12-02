@@ -82,5 +82,5 @@ for (const [name, scenario] of Object.entries(scenarios)) {
   }
   rows.push(row)
 }
-console.log(`Node ${process.version}, median time per expansion`)
+console.log(`${typeof Bun === 'undefined' ? `Node ${process.version}` : `Bun ${Bun.version}`}, median time per expansion`)
 console.table(rows)

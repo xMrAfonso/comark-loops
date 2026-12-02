@@ -43,7 +43,7 @@ const document = await parseMarkdown(source, {
 })
 ```
 
-Pass `document` to your renderer, register its `Binding` component, and give it the same `data`. For example, with the HTML renderer:
+To render, register the renderer's `Binding` component and give it the same `data`. Comark's HTML renderer parses the Markdown itself, so it also takes the same plugins:
 
 ```ts
 import { renderHtml } from '@comark/html'
@@ -55,8 +55,6 @@ const html = await renderHtml(source, {
   data,
 })
 ```
-
-`renderHtml()` takes the Markdown string and parses it itself, so register the same plugins there.
 
 ### Without the plugin
 
@@ -160,7 +158,7 @@ A loop inside a component can iterate over that component's props:
 
 - The props come from the nearest enclosing element that has attributes (other than Comark's internal `$`).
 - Named slot templates (`#footer`, `v-slot:footer`) use their parent component's props.
-- `:` attributes are read as JSON, or otherwise as a path into `data`, `frontmatter`, `meta` or the props above that element. `className` is available as `class`.
+- `:` attributes are read as JSON, or otherwise as a path into `data`, `frontmatter`, `meta` or the props above that element. `className` is available as `class`. (Vue turns a component's `class` into a string, so inside its named slots `{{ props.class }}` shows a string while `:each="props.class"` still sees the original array.)
 - A component can pass on all of its props at once, as in `:outer="props"`; `props.outer.members` then reads `members` from the outer component.
 - Values the renderer discards, such as objects containing a `template` or `innerHTML` key or bound URLs with a `javascript:` scheme, are skipped in the same way.
 - Outside any component, `props` is the `props` option.
@@ -176,14 +174,14 @@ By default, `:each="props.<name>"` is looked up in this order:
 
 With a custom `aliasRoot`, loop items are no longer under `props`, and the lookup follows the renderer: the props of the nearest enclosing element with attributes are used, and the `props` option applies only when there is no such element.
 
-These rules follow Comark's component renderers, such as `@comark/vue`. Comark's HTML renderer builds props more simply: it doesn't read `:` attributes as JSON, doesn't expose `className` as `class`, doesn't drop objects with unsafe keys, and gives named slot templates their own props. With the HTML renderer, path attributes such as `:members="data.people"` outside named slots behave the same.
+These rules follow the component renderers of Comark 0.9, such as `@comark/vue`. Comark 0.7 and 0.8 filter fewer values, so there a loop may skip a prop value (for example, an array of objects with a `template` key) that the renderer still shows. Comark's HTML renderer builds props more simply: it doesn't read `:` attributes as JSON, doesn't expose `className` as `class`, doesn't drop objects with unsafe keys, and gives named slot templates their own props. With the HTML renderer, path attributes such as `:members="data.people"` outside named slots behave the same.
 
 ## Options
 
 ```ts
 loops({
   data: { people: [] },
-  props: { title: 'Roster' },
+  props: { roster: [] },
   aliasRoot: 'props',
   maxIterations: 1000,
   maxDepth: 12,
@@ -244,7 +242,7 @@ import security from 'comark/plugins/security'
 const plugins = [binding(), loops({ data }), security()]
 ```
 
-Plugins that provide collections or metadata should run before `loops()`; plugins that inspect the expanded output should run after it.
+Plugins that provide collections or metadata should run before `loops()`; plugins that inspect the expanded output should run after it. Expansion decides which element supplies `props` before `security()` runs, so if `security()` removes every attribute from an element, loops inside it still read that element's props, while the renderer no longer does.
 
 ## How it works
 
