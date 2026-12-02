@@ -16,6 +16,12 @@ Loops are expanded into ordinary Comark nodes while the document is parsed, so a
 ## Install
 
 ```sh
+npm install comark-loops
+# or
+pnpm add comark-loops
+# or
+yarn add comark-loops
+# or
 bun add comark-loops
 ```
 
@@ -260,6 +266,8 @@ Things to keep in mind:
 Some Comark releases reference `markdown-it` types without depending on them, which can cause `TS2307` errors when `skipLibCheck` is off. Install `@types/markdown-it` as a dev dependency or enable `skipLibCheck`. The `comark-loops/core` entry doesn't import Comark types and is unaffected.
 
 ## Development
+
+The package works with any package manager. Working on this repository requires [Bun](https://bun.sh):
 
 ```sh
 bun install
